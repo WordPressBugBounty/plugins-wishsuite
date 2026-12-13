@@ -55,8 +55,8 @@ class Ajax {
      */
     public function add_to_wishlist(){
         check_ajax_referer('wishsuite_nonce', 'nonce');
-        $id = sanitize_text_field( $_GET['id'] );
-        $product = wc_get_product($id);
+        $id = isset( $_GET['id'] ) ? absint( $_GET['id'] ) : 0;
+        $product = $id ? wc_get_product( $id ) : false;
         if ( $product && is_a( $product, 'WC_Product' ) ) {
             $inserted = \WishSuite\Frontend\Manage_Wishlist::instance()->add_product( $id );
             if ( ! $inserted ) {
@@ -85,8 +85,8 @@ class Ajax {
      */
     public function remove_wishlist(){
         check_ajax_referer('wishsuite_nonce', 'nonce');
-        $id = sanitize_text_field( $_GET['id'] );
-        $current_page = sanitize_text_field( $_GET['current_page'] );
+        $id = isset( $_GET['id'] ) ? absint( $_GET['id'] ) : 0;
+        $current_page = isset( $_GET['current_page'] ) ? max( 1, absint( $_GET['current_page'] ) ) : 1;
         $deleted = \WishSuite\Frontend\Manage_Wishlist::instance()->remove_product( $id );
         if ( ! $deleted ) {
             wp_send_json_success([
@@ -105,9 +105,6 @@ class Ajax {
                 'total_pages' => (int) $total_pages,
                 'current_page' => $current_page_items <= 0 && $current_page > 1 ? $current_page - 1 : $current_page,
             ];
-            if($current_page_items <= 0 && $current_page > 1) {
-                array_push($response, ['current_page' => $current_page - 1]);
-            }
             wp_send_json_success($response);
         }
 
@@ -161,8 +158,9 @@ class Ajax {
         $product_id         = apply_filters( 'woocommerce_add_to_cart_product_id', absint( $_POST['product_id'] ) );
         $quantity           = empty( $_POST['quantity'] ) ? 1 : wc_stock_amount( wp_unslash( $_POST['quantity'] ) );
         $variation_id       = !empty( $_POST['variation_id'] ) ? absint( $_POST['variation_id'] ) : 0;
-        $variations         = !empty( $_POST['variations'] ) ? array_map( 'sanitize_text_field', $_POST['variations'] ) : array();
-        $passed_validation  = apply_filters( 'woocommerce_add_to_cart_validation', true, $product_id, $quantity, $variation_id, $variations );
+        $posted_variations  = ( isset( $_POST['variations'] ) && is_array( $_POST['variations'] ) ) ? wc_clean( wp_unslash( $_POST['variations'] ) ) : array(); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized by wc_clean() and then whitelisted in get_valid_variations().
+        $variations         = $this->get_valid_variations( $product_id, $variation_id, $posted_variations );
+        $passed_validation  = false !== $variations && apply_filters( 'woocommerce_add_to_cart_validation', true, $product_id, $quantity, $variation_id, $variations );
         $product_status     = get_post_status( $product_id );
 
         if ( $passed_validation && 'publish' === $product_status && \WC()->cart->add_to_cart( $product_id, $quantity, $variation_id, $variations ) ) {
@@ -179,6 +177,48 @@ class Ajax {
             wp_send_json( $data );
         }
         
+    }
+
+    /**
+     * Build the variation attributes to pass to the cart, accepting only the
+     * attributes that belong to the given variation of the given product.
+     *
+     * @param int   $product_id        Parent product ID.
+     * @param int   $variation_id      Variation ID (0 for non-variable products).
+     * @param array $posted_variations Posted attribute_* => value pairs.
+     * @return array|false Validated attributes, or false if the variation is invalid.
+     */
+    private function get_valid_variations( $product_id, $variation_id, $posted_variations ) {
+        // Non-variable products never carry variation data.
+        if ( ! $variation_id ) {
+            return array();
+        }
+
+        $variation = wc_get_product( $variation_id );
+        $parent    = wc_get_product( $product_id );
+        if ( ! $variation || ! $parent || ! $variation->is_type( 'variation' ) || (int) $variation->get_parent_id() !== (int) $product_id ) {
+            return false;
+        }
+
+        // Allowed values per attribute key, taken from the parent product.
+        $allowed = array();
+        foreach ( $parent->get_variation_attributes() as $name => $options ) {
+            $allowed[ 'attribute_' . sanitize_title( $name ) ] = array_map( 'strval', (array) $options );
+        }
+
+        $variations = array();
+        foreach ( $variation->get_variation_attributes() as $key => $value ) {
+            if ( '' === $value ) {
+                // "Any" attribute: the shopper picks it, so it must be one of the parent's options.
+                $value = isset( $posted_variations[ $key ] ) ? (string) $posted_variations[ $key ] : '';
+                if ( '' === $value || ! isset( $allowed[ $key ] ) || ! in_array( $value, $allowed[ $key ], true ) ) {
+                    return false;
+                }
+            }
+            $variations[ $key ] = $value;
+        }
+
+        return $variations;
     }
 
     /**
