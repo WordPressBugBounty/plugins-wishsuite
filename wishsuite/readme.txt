@@ -3,7 +3,7 @@ Contributors: htplugins, hasthemes, zenaulislam, aslamhasib
 Tags: woocommerce, wishlist, product wishlist, wishsuite, woocommerce wishlist
 Requires at least: 5.0
 Tested up to: 7.1
-Stable tag: 1.5.11
+Stable tag: 1.5.12
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html 
 
@@ -105,6 +105,9 @@ Needs assistance to use this plugin?
 Feel free to [Contact us](https://hasthemes.com/contact-us/)
 
 == Changelog ==
+
+= Version: 1.5.12 - Date: 2026-12-21 =
+* Security: Fixed guest wishlist access control. The guest ID cookie is now a server-signed random token, so guests can no longer act on another user's wishlist.
 
 = Version: 1.5.11 - Date: 2026-12-13 =
 * Security: Validated variation attributes in the add-to-cart AJAX handler.

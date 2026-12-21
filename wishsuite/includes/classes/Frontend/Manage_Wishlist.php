@@ -89,11 +89,7 @@ class Manage_Wishlist {
 
             $cookie_name = $this->get_cookie_name();
 
-            $temp_id_key = 'wishsuite_temp_user_id';
-            $temp_user_id = !empty($_COOKIE[$temp_id_key]) ? sanitize_text_field($_COOKIE[$temp_id_key]) : false;
-            if(!$temp_user_id) {
-                $temp_user_id = time();
-            }
+            $temp_user_id = $this->ensure_guest_id();
 
             if ( $this->is_product_in_wishlist( $id ) ) {
                 $add_status = false;
@@ -108,9 +104,7 @@ class Manage_Wishlist {
             }
             $expiration = time() + ( $cookie_days * DAY_IN_SECONDS );
 
-            setcookie( $temp_id_key, $temp_user_id, $expiration, COOKIEPATH, COOKIE_DOMAIN, false, false );
             setcookie( $cookie_name, json_encode( $products ), $expiration, COOKIEPATH, COOKIE_DOMAIN, false, false );
-            $_COOKIE[$temp_id_key] = $temp_user_id;
             $_COOKIE[$cookie_name] = json_encode( $products );
 
             $insert_id = \WishSuite\Manage_Data::instance()->create( [
@@ -169,8 +163,7 @@ class Manage_Wishlist {
                     $_COOKIE[$cookie_name] = json_encode( $products );
                 }
                 
-                $temp_id_key = 'wishsuite_temp_user_id';
-                $temp_user_id = isset( $_COOKIE[$temp_id_key] ) ? sanitize_text_field( $_COOKIE[$temp_id_key] ) : '';
+                $temp_user_id = $this->get_guest_id();
                 if($temp_user_id) {
                     \WishSuite\Manage_Data::instance()->delete( $temp_user_id, $id );
                 }
@@ -197,8 +190,21 @@ class Manage_Wishlist {
 
         $user_id = get_current_user_id();
         if ( ! $user_id ) {
-            $temp_id_key = 'wishsuite_temp_user_id';
-            $user_id = ! empty( $_COOKIE[ $temp_id_key ] ) ? sanitize_text_field( $_COOKIE[ $temp_id_key ] ) : false;
+            // Guests may only change products in their own list.
+            if ( ! $this->is_product_in_wishlist( $id ) ) {
+                return false;
+            }
+            $user_id = $this->ensure_guest_id();
+
+            // Items saved under a pre-1.5.12 unsigned guest ID have no row under the signed ID yet.
+            if ( ! \WishSuite\Manage_Data::instance()->read_single_item( $user_id, $id ) ) {
+                $created = \WishSuite\Manage_Data::instance()->create( [
+                    'user_id'    => $user_id,
+                    'product_id' => $id,
+                    'quantity'   => (int) $quantity,
+                ] );
+                return is_wp_error( $created ) ? false : $created;
+            }
         }
 
         if ( $user_id ) {
@@ -536,7 +542,54 @@ class Manage_Wishlist {
         }
         return $name;
     }
-    
+
+    /**
+     * [get_guest_id] Guest wishlist ID from the signed wishsuite_temp_user_id cookie.
+     * Unsigned/tampered values (including legacy pre-1.5.12 cookies) are rejected.
+     * @return [string|false]
+     */
+    public function get_guest_id() {
+        $raw   = isset( $_COOKIE['wishsuite_temp_user_id'] ) ? sanitize_text_field( wp_unslash( $_COOKIE['wishsuite_temp_user_id'] ) ) : '';
+        $parts = explode( '|', $raw );
+        if ( 2 === count( $parts ) && ctype_digit( $parts[0] ) && hash_equals( $this->sign_guest_id( $parts[0] ), $parts[1] ) ) {
+            return $parts[0];
+        }
+        return false;
+    }
+
+    /**
+     * [ensure_guest_id] Return the guest's ID, issuing a new signed one if missing; refreshes the cookie expiry.
+     * @return [string]
+     */
+    private function ensure_guest_id() {
+        $guest_id = $this->get_guest_id();
+        if ( ! $guest_id ) {
+            // Random and far above real WP user IDs, so it can't be guessed or collide with an account.
+            $guest_id = (string) random_int( PHP_INT_SIZE >= 8 ? 1000000000000 : 1000000000, PHP_INT_MAX );
+        }
+
+        $cookie_days = (int) wishsuite_get_option( 'delete_guest_user_wishlist_days', 'wishsuite_general_tabs', 30 );
+        if ( $cookie_days <= 0 ) {
+            $cookie_days = 30;
+        }
+
+        // Not read by JS, so HttpOnly; Secure on HTTPS sites.
+        $signed = $guest_id . '|' . $this->sign_guest_id( $guest_id );
+        setcookie( 'wishsuite_temp_user_id', $signed, time() + ( $cookie_days * DAY_IN_SECONDS ), COOKIEPATH, COOKIE_DOMAIN, is_ssl(), true );
+        $_COOKIE['wishsuite_temp_user_id'] = $signed;
+
+        return $guest_id;
+    }
+
+    /**
+     * [sign_guest_id] HMAC for a guest ID, keyed by the site's auth salts.
+     * @param  [string] $guest_id
+     * @return [string]
+     */
+    private function sign_guest_id( $guest_id ) {
+        return wp_hash( 'wishsuite_guest|' . $guest_id );
+    }
+
     /**
      * [get_wishlist_products]
      * @param  integer $per_page
@@ -645,8 +698,7 @@ class Manage_Wishlist {
 
             $current_user_id = get_current_user_id();
             if ( ! $current_user_id ) {
-                $temp_id_key = 'wishsuite_temp_user_id';
-                $current_user_id = ! empty( $_COOKIE[ $temp_id_key ] ) ? sanitize_text_field( $_COOKIE[ $temp_id_key ] ) : 0;
+                $current_user_id = $this->get_guest_id() ?: 0;
             }
 
             $get_row = \WishSuite\Manage_Data::instance()->read_single_item( $current_user_id, $product->get_id() );
